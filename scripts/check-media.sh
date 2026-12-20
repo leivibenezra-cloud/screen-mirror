@@ -3,12 +3,12 @@
 set -u
 fail=0
 probe() { ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,sample_rate,channels -of compact "$1"; }
-need() { if ! grep -q "$2" <<<"$3"; then echo "FAIL $1: missing $2"; fail=1; else echo "ok   $1: $2"; fi; }
+need() { if ! grep -Eq "$2" <<<"$3"; then echo "FAIL $1: missing $2"; fail=1; else echo "ok   $1: $2"; fi; }
 
 for f in direct.ts net.ts still.ts; do
   info=$(probe "$f" 2>&1); echo "== $f"; echo "$info"
-  need "$f" "codec_name=h264|width=1280|height=720" "$info"
-  need "$f" "codec_type=audio|codec_name=aac" "$info"
+  need "$f" "codec_name=h264.*width=1280.height=720" "$info"
+  need "$f" "codec_name=aac.*codec_type=audio" "$info"
   frames=$(ffprobe -v error -select_streams v -count_frames -show_entries stream=nb_read_frames -of csv=p=0 "$f")
   echo "video frames: $frames"
   [ "${frames:-0}" -gt 10 ] || { echo "FAIL $f: too few video frames"; fail=1; }
@@ -28,7 +28,7 @@ echo "start video=$vs audio=$as"
 info=$(probe net.aac 2>&1); echo "== net.aac"; echo "$info"
 need net.aac "codec_name=aac" "$info"
 for f in snapshot.jpg frame10.jpg; do
-  info=$(probe "$f" 2>&1); need "$f" "width=1280|height=720" "$info"
+  info=$(probe "$f" 2>&1); need "$f" "width=1280.height=720" "$info"
 done
 grep -q "audio.aac" index.html && echo "ok   page has sound button" || { echo "FAIL page"; fail=1; }
 
