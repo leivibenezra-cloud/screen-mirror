@@ -30,7 +30,7 @@ final class FrameCanvas {
             transfer = t
         }
         var r: VTPixelRotationSession?
-        if VTPixelRotationSessionCreate(allocator: nil, pixelRotationSessionOut: &r) == noErr {
+        if VTPixelRotationSessionCreate(nil, &r) == noErr {
             rotator = r
         }
     }
@@ -66,7 +66,7 @@ final class FrameCanvas {
             VTSessionSetProperty(rotator, key: kVTPixelRotationPropertyKey_Rotation, value: value)
             currentRotation = rotation
         }
-        guard VTPixelRotationSessionRotateImage(rotator, from: mid, to: dst) == noErr else { return nil }
+        guard VTPixelRotationSessionRotateImage(rotator, mid, dst) == noErr else { return nil }
         return dst
     }
 
