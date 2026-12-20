@@ -1,0 +1,99 @@
+name: ScreenMirror
+options:
+  bundleIdPrefix: com.leivi
+  developmentLanguage: he
+  deploymentTarget:
+    iOS: "16.0"
+    macOS: "13.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    DEVELOPMENT_TEAM: ""
+
+targets:
+  ScreenMirror:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - Core
+    dependencies:
+      - target: Broadcast
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: שיקוף מסך
+        CFBundleDevelopmentRegion: he
+        CFBundleLocalizations: [he]
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSLocalNetworkUsageDescription: כדי למצוא את הטלוויזיה ברשת הביתית ולשדר אליה.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
+    entitlements:
+      path: App/App.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.leivi.screenmirror]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.leivi.screenmirror
+        PRODUCT_NAME: ScreenMirror
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+  Broadcast:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Broadcast
+      - Core
+    info:
+      path: Broadcast/Info.plist
+      properties:
+        CFBundleDisplayName: שיקוף מסך
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSLocalNetworkUsageDescription: כדי לשדר את המסך לטלוויזיה ברשת הביתית.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
+          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
+    entitlements:
+      path: Broadcast/Broadcast.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.leivi.screenmirror]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.leivi.screenmirror.Broadcast
+        PRODUCT_NAME: Broadcast
+        TARGETED_DEVICE_FAMILY: "1,2"
+
+  SelfTest:
+    type: tool
+    platform: macOS
+    sources:
+      - Core
+      - SelfTest
+    settings:
+      base:
+        CODE_SIGNING_ALLOWED: "YES"
+        CODE_SIGN_IDENTITY: "-"

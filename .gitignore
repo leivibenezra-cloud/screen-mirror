@@ -1,0 +1,9 @@
+*.xcodeproj/
+build/
+out/
+test/
+App/Info.plist
+Broadcast/Info.plist
+App/App.entitlements
+Broadcast/Broadcast.entitlements
+.DS_Store

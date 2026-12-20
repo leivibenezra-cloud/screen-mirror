@@ -1,0 +1,91 @@
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -version
+
+      - name: Build iPhone app
+        run: |
+          set -o pipefail
+          xcodebuild -project ScreenMirror.xcodeproj -target ScreenMirror \
+            -configuration Release -sdk iphoneos SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build-ios.log | grep -E "error:|warning:|BUILD" || true
+          test -d build/Release-iphoneos/ScreenMirror.app
+
+      - name: Package IPA
+        run: |
+          APP=build/Release-iphoneos/ScreenMirror.app
+          ls "$APP" "$APP/PlugIns"
+          codesign -f -s - --entitlements Broadcast/Broadcast.entitlements "$APP/PlugIns/Broadcast.appex"
+          codesign -f -s - --entitlements App/App.entitlements "$APP"
+          mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          (cd out && zip -qry ScreenMirror.ipa Payload)
+          ls -la out
+
+      - name: Self test (real pipeline on this Mac)
+        run: |
+          set -o pipefail
+          xcodebuild -project ScreenMirror.xcodeproj -target SelfTest -configuration Release \
+            SYMROOT="$PWD/build" build 2>&1 | tee build-selftest.log | grep -E "error:|BUILD" || true
+          mkdir -p test && cd test
+          ../build/Release/SelfTest 16 > selftest.log 2>&1 &
+          PID=$!
+          sleep 3
+          curl -s -D index.headers -o index.html http://127.0.0.1:8080/ || true
+          curl -s -I http://127.0.0.1:8080/stream.ts > ts.headers || true
+          curl -s --max-time 5 -o net.ts http://127.0.0.1:8080/stream.ts || true
+          curl -s --max-time 2 -o mjpeg.bin http://127.0.0.1:8080/mjpeg || true
+          curl -s -o snap-first.jpg http://127.0.0.1:8080/snapshot.jpg || true
+          sleep 1
+          curl -s -o snapshot.jpg http://127.0.0.1:8080/snapshot.jpg || true
+          sleep 4
+          curl -s --max-time 3 -o still.ts http://127.0.0.1:8080/stream.ts || true
+          wait $PID || echo "selftest exit code $?"
+          cat selftest.log
+          ls -la
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest
+          path: |
+            test/
+            build-ios.log
+            build-selftest.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScreenMirror-ipa
+          path: out/ScreenMirror.ipa
+
+      - name: Publish download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: שיקוף מסך – גרסה ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          files: out/ScreenMirror.ipa
+          body: |
+            להורדה במחשב: ScreenMirror.ipa, ואז התקנה עם Sideloadly. ההוראות בקובץ README.
