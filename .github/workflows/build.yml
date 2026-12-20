@@ -64,10 +64,6 @@ jobs:
           wait $PID || echo "selftest exit code $?"
           cat selftest.log
           ls -la
-          for f in net.ts still.ts snapshot.jpg frame10.jpg ts.headers index.headers; do
-            echo "=====B64 $f"; base64 -i "$f" 2>/dev/null || true; echo "=====END"
-          done
-          echo "=====B64 direct.ts"; head -c 200000 direct.ts | base64; echo "=====END"
 
       - uses: actions/upload-artifact@v4
         if: always()
