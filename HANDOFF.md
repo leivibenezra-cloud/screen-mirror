@@ -11,5 +11,7 @@
 - Owner tested on PC browser (2026-12-20, phone on hotspot 172.20.10.1): mirroring works. Landscape was upside down → swapped .left/.right (build-7). Browser sound failed while a video played → cause: format switch 48k silence → 44.1k app audio mid-stream; AAC output now fixed 48 kHz stereo (build-7), browser page skips ahead when sound lags >1 s.
 
 ## Open / next
-- Owner to confirm build-7: landscape upright, sound in browser.
+- build-7: landscape confirmed upright by owner. Browser sound still stuttered (<audio> live AAC + heavy MJPEG on hotspot).
+- build-8: browser sound = /audio.pcm (48k s16le) played by Web Audio with adaptive cushion (0.12–0.4 s), drop when >0.4 s behind; MJPEG 15 fps q0.5; per-stream send limits (MJPEG dropped first). Tested in Chromium with a bursty mock server (stalls ≤0.5 s: 1 underrun at start, then smooth). /audio.aac kept as fallback.
+- Owner to confirm build-8 sound.
 - Per-brand TV quirks once the owner reports results.

@@ -35,7 +35,13 @@ errs=$(ffmpeg -v error -i direct.aac -f null - 2>&1 | grep -vc "^$" || true); ec
 for f in snapshot.jpg frame10.jpg; do
   info=$(probe "$f" 2>&1); need "$f" "width=1280.height=720" "$info"
 done
-grep -q "audio.aac" index.html && echo "ok   page has sound button" || { echo "FAIL page"; fail=1; }
+# Browser sound (raw 48 kHz stereo): about 2 s of an audible tone.
+size=$(wc -c < net.pcm | tr -d ' ')
+vol=$(ffmpeg -v info -f s16le -ar 48000 -ac 2 -i net.pcm -af volumedetect -f null - 2>&1 | grep -o "mean_volume: [-0-9.]*" | awk '{print $2}')
+echo "net.pcm bytes=$size volume=$vol"
+[ "${size:-0}" -gt 250000 ] || { echo "FAIL net.pcm too short"; fail=1; }
+awk -v v="$vol" 'BEGIN{ exit !(v > -30) }' && echo "ok   browser pcm sound audible" || { echo "FAIL browser pcm too quiet"; fail=1; }
+grep -q "audio.pcm" index.html && echo "ok   page has sound button" || { echo "FAIL page"; fail=1; }
 
 for f in direct.ts net.ts still.ts; do
   errs=$(ffmpeg -v error -i "$f" -f null - 2>&1 | grep -vc "^$" || true)

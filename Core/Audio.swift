@@ -213,3 +213,40 @@ final class AACEncoder {
         ]
     }
 }
+
+/// Live sound for the browser page: 48 kHz stereo 16-bit little-endian, with smooth resampling.
+final class PCMResampler {
+    private var rate: Double = 0
+    private var position: Double = 0  // next output sample, in input frames of the current chunk
+    private var previous: (Float, Float) = (0, 0)
+
+    func process(_ chunk: AudioPCM.Chunk) -> Data {
+        let channels = chunk.channels
+        let count = chunk.samples.count / max(channels, 1)
+        guard count > 0, chunk.sampleRate > 0 else { return Data() }
+        if chunk.sampleRate != rate { rate = chunk.sampleRate; position = 0 }
+        let step = rate / 48_000
+        let samples = chunk.samples
+
+        func frame(_ i: Int) -> (Float, Float) {
+            if i < 0 { return previous }
+            let b = i * channels
+            return channels == 1 ? (samples[b], samples[b]) : (samples[b], samples[b + 1])
+        }
+        func int16(_ v: Float) -> Int16 { Int16(max(-1, min(1, v)) * 32767) }
+
+        var out: [Int16] = []
+        out.reserveCapacity(Int(Double(count) / step + 4) * 2)
+        while position < Double(count - 1) {
+            let i = Int(position.rounded(.down))
+            let f = Float(position - Double(i))
+            let a = frame(i), b = frame(i + 1)
+            out.append(int16(a.0 + (b.0 - a.0) * f))
+            out.append(int16(a.1 + (b.1 - a.1) * f))
+            position += step
+        }
+        previous = frame(count - 1)
+        position -= Double(count)
+        return out.withUnsafeBufferPointer { Data(buffer: $0) }
+    }
+}

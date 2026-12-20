@@ -16,9 +16,10 @@ final class MirrorPipeline {
     private let canvas = FrameCanvas(width: MirrorPipeline.width, height: MirrorPipeline.height)
     private let h264 = H264Encoder(width: Int32(MirrorPipeline.width), height: Int32(MirrorPipeline.height),
                                    bitrate: 4_000_000, fps: MirrorPipeline.fps)
-    private let jpeg = JPEGEncoder(width: Int32(MirrorPipeline.width), height: Int32(MirrorPipeline.height), quality: 0.6)
+    private let jpeg = JPEGEncoder(width: Int32(MirrorPipeline.width), height: Int32(MirrorPipeline.height), quality: 0.5)
     private let muxer = TSMuxer()
     private let aac = AACEncoder()
+    private let resampler = PCMResampler()
     private let audioQueue = DispatchQueue(label: "mirror.audio")
     private let startTime = CFAbsoluteTimeGetCurrent()
 
@@ -27,6 +28,7 @@ final class MirrorPipeline {
     private var tsClients = 0
     private var mjpegClients = 0
     private var aacClients = 0
+    private var pcmClients = 0
     private var snapshotWantedUntil: CFAbsoluteTime = 0
 
     // Pipeline queue only.
@@ -49,6 +51,7 @@ final class MirrorPipeline {
     var tsSink: ((Data) -> Void)?
     var jpegSink: ((Data) -> Void)?
     var audioSink: ((Data) -> Void)?
+    var pcmSink: ((Data) -> Void)?
 
     var hasHardwareJPEG: Bool { jpeg.usingHardware }
     var hasH264: Bool { h264 != nil }
@@ -114,7 +117,7 @@ final class MirrorPipeline {
 
     private var wantsAudio: Bool {
         lock.lock(); defer { lock.unlock() }
-        return tsClients > 0 || aacClients > 0 || alwaysEncode
+        return tsClients > 0 || aacClients > 0 || pcmClients > 0 || alwaysEncode
     }
 
     // MARK: - Audio (audio queue)
@@ -129,14 +132,30 @@ final class MirrorPipeline {
             audioAnchor = expected
         }
         aac.append(chunk)
+
+        lock.lock()
+        let wantPCM = pcmClients > 0 || pcmSink != nil
+        lock.unlock()
+        if wantPCM {
+            let pcm = resampler.process(chunk)
+            pcmSink?(pcm)
+            if !pcm.isEmpty { server.queue.async { self.server.broadcast(.pcm, data: pcm, isKey: true) } }
+        }
     }
 
     /// TVs may stall when an audio track goes quiet, so send silence while the phone plays nothing.
+    /// Only the missing time is filled, so the sound never runs ahead of the clock.
     private func fillSilence() {
         let now = CFAbsoluteTimeGetCurrent()
-        guard wantsAudio, now - lastRealAudio > 0.3 else { return }
+        guard wantsAudio, now - lastRealAudio > 0.5 else { return }
         let rate = aac.inputRate > 0 ? aac.inputRate : 48_000
-        let frames = Int(rate * 0.1)
+        var seconds = 0.1
+        if let anchor = audioAnchor {
+            let missing = (now - anchor) - aac.secondsIn
+            guard missing > 0.05 else { return }
+            seconds = min(missing, 0.5)
+        }
+        let frames = Int(rate * seconds)
         feedAudio(AudioPCM.Chunk(samples: [Float](repeating: 0, count: frames * 2),
                                  channels: 2, sampleRate: rate))
     }
@@ -166,7 +185,7 @@ final class MirrorPipeline {
         if wantTS {
             h264?.encode(frame, pts: CMTime(seconds: now - startTime, preferredTimescale: 90_000))
         }
-        if wantJPEG, now - lastJPEG >= 1.0 / 20 {
+        if wantJPEG, now - lastJPEG >= 1.0 / 15 {
             lastJPEG = now
             jpeg.encode(frame)
         }
@@ -205,8 +224,10 @@ final class MirrorPipeline {
         let ts = server.clientCount(.ts)
         let mj = server.clientCount(.mjpeg)
         let au = server.clientCount(.aac)
+        let pc = server.clientCount(.pcm)
         lock.lock()
         aacClients = au
+        pcmClients = pc
         let newViewer = ts > tsClients
         tsClients = ts
         mjpegClients = mj
@@ -231,6 +252,8 @@ final class MirrorPipeline {
                 "contentFeatures.dlna.org": DLNA.contentFeatures,
                 "Accept-Ranges": "none",
             ], kind: .ts)
+        case "/audio.pcm":
+            return .stream(headers: ["Content-Type": "application/octet-stream"], kind: .pcm)
         case "/audio.aac":
             return .stream(headers: ["Content-Type": "audio/aac"], kind: .aac)
         case "/mjpeg":
@@ -254,30 +277,81 @@ final class MirrorPipeline {
     <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>Screen Mirror</title>
     <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}
-    #v{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain}</style></head>
+    #v{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain}
+    #s{position:absolute;bottom:28px;right:28px;padding:16px 28px;border:0;border-radius:999px;background:#fff;color:#000;font:600 24px sans-serif}</style></head>
     <body><img id="v" src="/mjpeg" alt="">
     <audio id="a" preload="none"></audio>
-    <button id="s" autofocus style="position:absolute;bottom:28px;right:28px;padding:16px 28px;border:0;border-radius:999px;background:#fff;color:#000;font:600 24px sans-serif">&#128266; סאונד</button>
+    <button id="s" autofocus>&#128266; סאונד</button>
     <script>
     var v = document.getElementById('v'), polling = false;
     var a = document.getElementById('a'), s = document.getElementById('s');
+    var stats = { chunks: 0, under: 0, dropped: 0, mode: '' };
+    window.__stats = stats;
+
+    // Sound: raw PCM pieces played back to back with Web Audio and a small, self-adjusting cushion.
+    var ctx = null, started = false, next = 0, cushion = 0.12, pend = null;
+    function feed(bytes) {
+      var all;
+      if (pend) { all = new Uint8Array(pend.length + bytes.length); all.set(pend); all.set(bytes, pend.length); }
+      else { all = bytes; }
+      var usable = all.length - (all.length % 4);
+      if (usable < 4 * 2048) { pend = all; return; }
+      pend = usable < all.length ? all.slice(usable) : null;
+      var n = usable / 4, now = ctx.currentTime;
+      if (next - now > cushion + 0.4) { stats.dropped++; return; }   // far behind live: skip this piece
+      var view = new DataView(all.buffer, all.byteOffset, usable);
+      var buf = ctx.createBuffer(2, n, 48000);
+      var L = buf.getChannelData(0), R = buf.getChannelData(1);
+      for (var i = 0; i < n; i++) { L[i] = view.getInt16(i * 4, true) / 32768; R[i] = view.getInt16(i * 4 + 2, true) / 32768; }
+      var src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      if (next < now + 0.01) {                       // ran dry: restart with a slightly bigger cushion
+        if (stats.chunks > 0) { stats.under++; cushion = Math.min(0.4, cushion + 0.04); }
+        next = now + cushion;
+      }
+      src.start(next);
+      next += n / 48000;
+      stats.chunks++;
+    }
+    function pcmStream() {
+      fetch('/audio.pcm?t=' + new Date().getTime()).then(function (r) {
+        var reader = r.body.getReader();
+        function pump() {
+          return reader.read().then(function (res) {
+            if (res.done) { setTimeout(pcmStream, 1000); return; }
+            feed(res.value);
+            return pump();
+          });
+        }
+        return pump();
+      })['catch'](function () { setTimeout(pcmStream, 1000); });
+    }
+    function webAudio() {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC || !window.fetch || !window.ReadableStream) { return false; }
+      if (!ctx) { ctx = new AC(); }
+      if (ctx.resume) { ctx.resume(); }
+      if (!started) { started = true; stats.mode = 'pcm'; pcmStream(); }
+      return true;
+    }
+    function updateButton() {
+      var on = stats.mode === 'pcm' ? (ctx && ctx.state === 'running') : !a.paused;
+      s.style.display = on ? 'none' : 'block';
+    }
     function sound() {
-      a.src = '/audio.aac?t=' + new Date().getTime();
-      var p = a.play();
-      if (p && p.then) { p.then(function () { s.style.display = 'none'; }, function () { s.style.display = 'block'; }); }
-      else { s.style.display = 'none'; }
+      if (!webAudio()) {
+        stats.mode = 'aac';
+        a.src = '/audio.aac?t=' + new Date().getTime();
+        var p = a.play();
+        if (p && p.then) { p.then(updateButton, updateButton); }
+      }
+      setTimeout(updateButton, 300);
     }
     s.onclick = sound;
-    // A browser lets live sound fall behind; jump forward when it is more than a second late.
-    setInterval(function () {
-      if (a.buffered && a.buffered.length) {
-        var end = a.buffered.end(a.buffered.length - 1);
-        if (end - a.currentTime > 1.0) { try { a.currentTime = end - 0.25; } catch (e) {} }
-      }
-      if (a.paused && s.style.display === 'none') { s.style.display = 'block'; }
-    }, 1000);
-    a.onerror = function () { s.style.display = 'block'; };
+    setInterval(updateButton, 1000);
     sound();
+
     function snap() {
       v.onload = function () { setTimeout(snap, 30); };
       v.onerror = function () { setTimeout(snap, 500); };

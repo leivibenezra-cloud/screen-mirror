@@ -10,7 +10,7 @@ final class HTTPServer {
         let headers: [String: String]
     }
 
-    enum StreamKind { case ts, mjpeg, aac }
+    enum StreamKind { case ts, mjpeg, aac, pcm }
 
     enum Response {
         case data(status: String, headers: [String: String], body: Data)
@@ -42,8 +42,16 @@ final class HTTPServer {
     var onClientsChanged: (() -> Void)?
     var onReady: ((UInt16) -> Void)?
 
-    /// Drop frames for a client that has this much unsent data (slow Wi-Fi).
-    var maxPendingBytes = 3_000_000
+    /// Drop data for a client that has this much unsent (slow Wi-Fi). Pictures are dropped early,
+    /// so they never crowd out the sound.
+    private func maxPending(_ kind: StreamKind) -> Int {
+        switch kind {
+        case .ts: return 3_000_000
+        case .mjpeg: return 350_000
+        case .aac: return 200_000
+        case .pcm: return 400_000
+        }
+    }
 
     func start(port: UInt16 = 8080) {
         queue.async { self.listen(port: port, attempt: 0) }
@@ -69,7 +77,7 @@ final class HTTPServer {
                 if !isKey { continue }
                 client.waitingForKey = false
             }
-            if client.pending > maxPendingBytes {
+            if client.pending > maxPending(kind) {
                 // The receiver is too slow. Skip, and for video restart at the next keyframe.
                 if kind == .ts { client.waitingForKey = true }
                 continue

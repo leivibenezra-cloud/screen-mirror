@@ -52,6 +52,7 @@ jobs:
           ../build/Release/SelfTest 16 > selftest.log 2>&1 &
           PID=$!
           sleep 3
+          curl -s --max-time 2 -o net.pcm http://127.0.0.1:8080/audio.pcm || true
           curl -s -D index.headers -o index.html http://127.0.0.1:8080/ || true
           curl -s -I http://127.0.0.1:8080/stream.ts > ts.headers || true
           curl -s --max-time 5 -o net.ts http://127.0.0.1:8080/stream.ts || true
