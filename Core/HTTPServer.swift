@@ -10,7 +10,7 @@ final class HTTPServer {
         let headers: [String: String]
     }
 
-    enum StreamKind { case ts, mjpeg }
+    enum StreamKind { case ts, mjpeg, aac }
 
     enum Response {
         case data(status: String, headers: [String: String], body: Data)

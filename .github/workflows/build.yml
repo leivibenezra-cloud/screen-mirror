@@ -56,6 +56,7 @@ jobs:
           curl -s -I http://127.0.0.1:8080/stream.ts > ts.headers || true
           curl -s --max-time 5 -o net.ts http://127.0.0.1:8080/stream.ts || true
           curl -s --max-time 2 -o mjpeg.bin http://127.0.0.1:8080/mjpeg || true
+          curl -s --max-time 2 -o net.aac http://127.0.0.1:8080/audio.aac || true
           curl -s -o snap-first.jpg http://127.0.0.1:8080/snapshot.jpg || true
           sleep 1
           curl -s -o snapshot.jpg http://127.0.0.1:8080/snapshot.jpg || true
@@ -64,6 +65,12 @@ jobs:
           wait $PID || echo "selftest exit code $?"
           cat selftest.log
           ls -la
+
+      - name: Check the video and sound
+        run: |
+          brew install ffmpeg >/dev/null 2>&1 || brew install ffmpeg
+          cd test
+          bash ../scripts/check-media.sh
 
       - uses: actions/upload-artifact@v4
         if: always()

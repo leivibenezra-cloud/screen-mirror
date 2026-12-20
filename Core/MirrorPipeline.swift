@@ -18,12 +18,15 @@ final class MirrorPipeline {
                                    bitrate: 4_000_000, fps: MirrorPipeline.fps)
     private let jpeg = JPEGEncoder(width: Int32(MirrorPipeline.width), height: Int32(MirrorPipeline.height), quality: 0.6)
     private let muxer = TSMuxer()
+    private let aac = AACEncoder()
+    private let audioQueue = DispatchQueue(label: "mirror.audio")
     private let startTime = CFAbsoluteTimeGetCurrent()
 
     // Shared between queues, guarded by `lock`.
     private let lock = NSLock()
     private var tsClients = 0
     private var mjpegClients = 0
+    private var aacClients = 0
     private var snapshotWantedUntil: CFAbsoluteTime = 0
 
     // Pipeline queue only.
@@ -33,6 +36,11 @@ final class MirrorPipeline {
     private var lastJPEG: CFAbsoluteTime = 0
     private var timer: DispatchSourceTimer?
 
+    // Audio queue only.
+    private var audioAnchor: CFAbsoluteTime?   // wall time of the encoder's sample 0
+    private var lastRealAudio: CFAbsoluteTime = 0
+    private var audioTimer: DispatchSourceTimer?
+
     // Server queue only.
     private var latestJPEG: Data?
 
@@ -40,6 +48,7 @@ final class MirrorPipeline {
     var alwaysEncode = false
     var tsSink: ((Data) -> Void)?
     var jpegSink: ((Data) -> Void)?
+    var audioSink: ((Data) -> Void)?
 
     var hasHardwareJPEG: Bool { jpeg.usingHardware }
     var hasH264: Bool { h264 != nil }
@@ -47,6 +56,7 @@ final class MirrorPipeline {
     init() {
         h264?.onEncoded = { [weak self] data, pts, isKey in self?.videoEncoded(data, pts: pts, isKey: isKey) }
         jpeg.onEncoded = { [weak self] data in self?.jpegEncoded(data) }
+        aac.onEncoded = { [weak self] frame, firstSample, rate in self?.audioEncoded(frame, firstSample: firstSample, rate: rate) }
         server.handler = { [weak self] request in self?.route(request) ?? .notFound }
         server.onClientsChanged = { [weak self] in self?.clientsChanged() }
     }
@@ -59,11 +69,19 @@ final class MirrorPipeline {
         t.setEventHandler { [weak self] in self?.tick() }
         t.resume()
         timer = t
+
+        let a = DispatchSource.makeTimerSource(queue: audioQueue)
+        a.schedule(deadline: .now() + 0.1, repeating: 0.1)
+        a.setEventHandler { [weak self] in self?.fillSilence() }
+        a.resume()
+        audioTimer = a
     }
 
     func stop() {
         timer?.cancel()
         timer = nil
+        audioTimer?.cancel()
+        audioTimer = nil
         server.stop()
         h264?.invalidate()
         jpeg.invalidate()
@@ -78,6 +96,63 @@ final class MirrorPipeline {
             guard let frame = canvas.render(pixelBuffer, rotation: rotation) else { return }
             lastCanvas = frame
             encode(frame, now: now)
+        }
+    }
+
+    /// Called for every app-audio buffer from ReplayKit.
+    func submitAudio(_ sampleBuffer: CMSampleBuffer) {
+        guard wantsAudio, let chunk = AudioPCM.chunk(from: sampleBuffer) else { return }
+        submitAudio(chunk)
+    }
+
+    func submitAudio(_ chunk: AudioPCM.Chunk) {
+        audioQueue.async {
+            self.lastRealAudio = CFAbsoluteTimeGetCurrent()
+            self.feedAudio(chunk)
+        }
+    }
+
+    private var wantsAudio: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return tsClients > 0 || aacClients > 0 || alwaysEncode
+    }
+
+    // MARK: - Audio (audio queue)
+
+    private func feedAudio(_ chunk: AudioPCM.Chunk) {
+        let now = CFAbsoluteTimeGetCurrent()
+        let frames = chunk.samples.count / max(chunk.channels, 1)
+        let formatChanges = chunk.channels != aac.channels || chunk.sampleRate != aac.inputRate
+        let framesAfter = (formatChanges ? 0 : aac.framesIn) + Int64(frames)
+        // The newest sample is playing "now". Keep the clock unless it drifted (gap or format change).
+        let expected = now - Double(framesAfter) / chunk.sampleRate
+        if formatChanges || audioAnchor == nil || abs(audioAnchor! - expected) > 0.3 {
+            audioAnchor = expected
+        }
+        aac.append(chunk)
+    }
+
+    /// TVs may stall when an audio track goes quiet, so send silence while the phone plays nothing.
+    private func fillSilence() {
+        let now = CFAbsoluteTimeGetCurrent()
+        guard wantsAudio, now - lastRealAudio > 0.3 else { return }
+        let rate = aac.inputRate > 0 ? aac.inputRate : 48_000
+        let channels = aac.channels > 0 ? aac.channels : 2
+        let frames = Int(rate * 0.1)
+        feedAudio(AudioPCM.Chunk(samples: [Float](repeating: 0, count: frames * channels),
+                                 channels: channels, sampleRate: rate))
+    }
+
+    private func audioEncoded(_ frame: Data, firstSample: Int64, rate: Double) {
+        guard let anchor = audioAnchor else { return }
+        let seconds = max(0, anchor + Double(firstSample) / rate - startTime)
+        let time90k = UInt64(seconds * 90_000)
+        audioSink?(frame)
+        server.queue.async { self.server.broadcast(.aac, data: frame, isKey: true) }
+        muxQueue.async {
+            let ts = self.muxer.muxAudio(frame, time90k: time90k)
+            self.tsSink?(ts)
+            self.server.queue.async { self.server.broadcast(.ts, data: ts, isKey: false) }
         }
     }
 
@@ -131,7 +206,9 @@ final class MirrorPipeline {
     private func clientsChanged() {
         let ts = server.clientCount(.ts)
         let mj = server.clientCount(.mjpeg)
+        let au = server.clientCount(.aac)
         lock.lock()
+        aacClients = au
         let newViewer = ts > tsClients
         tsClients = ts
         mjpegClients = mj
@@ -156,6 +233,8 @@ final class MirrorPipeline {
                 "contentFeatures.dlna.org": DLNA.contentFeatures,
                 "Accept-Ranges": "none",
             ], kind: .ts)
+        case "/audio.aac":
+            return .stream(headers: ["Content-Type": "audio/aac"], kind: .aac)
         case "/mjpeg":
             return .stream(headers: ["Content-Type": "multipart/x-mixed-replace; boundary=frame"], kind: .mjpeg)
         case "/snapshot.jpg":
@@ -179,8 +258,20 @@ final class MirrorPipeline {
     <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}
     #v{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain}</style></head>
     <body><img id="v" src="/mjpeg" alt="">
+    <audio id="a" preload="none"></audio>
+    <button id="s" autofocus style="position:absolute;bottom:28px;right:28px;padding:16px 28px;border:0;border-radius:999px;background:#fff;color:#000;font:600 24px sans-serif">&#128266; סאונד</button>
     <script>
     var v = document.getElementById('v'), polling = false;
+    var a = document.getElementById('a'), s = document.getElementById('s');
+    function sound() {
+      a.src = '/audio.aac?t=' + new Date().getTime();
+      var p = a.play();
+      if (p && p.then) { p.then(function () { s.style.display = 'none'; }, function () { s.style.display = 'block'; }); }
+      else { s.style.display = 'none'; }
+    }
+    s.onclick = sound;
+    a.onerror = function () { s.style.display = 'block'; };
+    sound();
     function snap() {
       v.onload = function () { setTimeout(snap, 30); };
       v.onerror = function () { setTimeout(snap, 500); };

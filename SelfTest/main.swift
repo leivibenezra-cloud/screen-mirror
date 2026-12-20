@@ -1,5 +1,7 @@
 import Foundation
 import CoreVideo
+import CoreMedia
+import AudioToolbox
 
 // Runs on GitHub's Mac in the build: feeds fake "phone screen" frames through the real pipeline
 // and serves them, so the build can check the video, the web page and the HTTP server.
@@ -23,6 +25,44 @@ pipeline.jpegSink = { data in
             try? data.write(to: URL(fileURLWithPath: out + "/frame\(jpegCount).jpg"))
         }
     }
+}
+
+let aacFile: FileHandle = {
+    FileManager.default.createFile(atPath: out + "/direct.aac", contents: nil)
+    return FileHandle(forWritingAtPath: out + "/direct.aac")!
+}()
+pipeline.audioSink = { data in sinkQueue.async { aacFile.write(data) } }
+
+/// A 440 Hz tone as 16-bit big-endian stereo, the format ReplayKit often uses.
+func toneBuffer(startFrame: Int, frames: Int, rate: Double) -> CMSampleBuffer? {
+    var asbd = AudioStreamBasicDescription(
+        mSampleRate: rate, mFormatID: kAudioFormatLinearPCM,
+        mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked | kAudioFormatFlagIsBigEndian,
+        mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 2,
+        mBitsPerChannel: 16, mReserved: 0)
+    var format: CMAudioFormatDescription?
+    guard CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil,
+                                         magicCookieSize: 0, magicCookie: nil, extensions: nil,
+                                         formatDescriptionOut: &format) == noErr, let format else { return nil }
+    var samples = [Int16](repeating: 0, count: frames * 2)
+    for i in 0..<frames {
+        let v = Int16(sin(2 * Double.pi * 440 * Double(startFrame + i) / rate) * 12000)
+        samples[2 * i] = v.bigEndian
+        samples[2 * i + 1] = v.bigEndian
+    }
+    let length = samples.count * 2
+    var block: CMBlockBuffer?
+    guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: length,
+                                             blockAllocator: nil, customBlockSource: nil, offsetToData: 0,
+                                             dataLength: length, flags: 0, blockBufferOut: &block) == noErr,
+          let block else { return nil }
+    _ = samples.withUnsafeBytes { CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: length) }
+    var sb: CMSampleBuffer?
+    CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+        allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: frames,
+        presentationTimeStamp: CMTime(value: CMTimeValue(startFrame), timescale: CMTimeScale(rate)),
+        packetDescriptions: nil, sampleBufferOut: &sb)
+    return sb
 }
 
 let ready = DispatchSemaphore(value: 0)
@@ -58,6 +98,21 @@ func draw(_ pb: CVPixelBuffer, frame: Int) {
 }
 
 let seconds = Int(CommandLine.arguments.dropFirst().first ?? "16") ?? 16
+
+// Sound for the first 10 seconds, then silence (the pipeline should fill it in).
+Thread.detachNewThread {
+    let rate = 48_000.0
+    var frame = 0
+    let start = Date()
+    while Date().timeIntervalSince(start) < 10 {
+        if let sb = toneBuffer(startFrame: frame, frames: 1024, rate: rate) { pipeline.submitAudio(sb) }
+        frame += 1024
+        let due = start.addingTimeInterval(Double(frame) / rate)
+        let wait = due.timeIntervalSinceNow
+        if wait > 0 { usleep(useconds_t(wait * 1_000_000)) }
+    }
+    print("audio frames sent=\(frame)")
+}
 let total = seconds * 30
 for i in 0..<total {
     draw(source, frame: i)
