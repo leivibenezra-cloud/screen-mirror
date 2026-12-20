@@ -56,7 +56,7 @@ final class MirrorPipeline {
     init() {
         h264?.onEncoded = { [weak self] data, pts, isKey in self?.videoEncoded(data, pts: pts, isKey: isKey) }
         jpeg.onEncoded = { [weak self] data in self?.jpegEncoded(data) }
-        aac.onEncoded = { [weak self] frame, firstSample, rate in self?.audioEncoded(frame, firstSample: firstSample, rate: rate) }
+        aac.onEncoded = { [weak self] frame, firstSample in self?.audioEncoded(frame, firstSample: firstSample) }
         server.handler = { [weak self] request in self?.route(request) ?? .notFound }
         server.onClientsChanged = { [weak self] in self?.clientsChanged() }
     }
@@ -121,12 +121,11 @@ final class MirrorPipeline {
 
     private func feedAudio(_ chunk: AudioPCM.Chunk) {
         let now = CFAbsoluteTimeGetCurrent()
-        let frames = chunk.samples.count / max(chunk.channels, 1)
-        let formatChanges = chunk.channels != aac.channels || chunk.sampleRate != aac.inputRate
-        let framesAfter = (formatChanges ? 0 : aac.framesIn) + Int64(frames)
-        // The newest sample is playing "now". Keep the clock unless it drifted (gap or format change).
-        let expected = now - Double(framesAfter) / chunk.sampleRate
-        if formatChanges || audioAnchor == nil || abs(audioAnchor! - expected) > 0.3 {
+        guard chunk.channels > 0, chunk.sampleRate > 0 else { return }
+        let seconds = Double(chunk.samples.count / chunk.channels) / chunk.sampleRate
+        // The newest sample is playing "now". Keep the clock unless it drifted (a gap in the sound).
+        let expected = now - (aac.secondsIn + seconds)
+        if audioAnchor == nil || abs(audioAnchor! - expected) > 0.3 {
             audioAnchor = expected
         }
         aac.append(chunk)
@@ -137,15 +136,14 @@ final class MirrorPipeline {
         let now = CFAbsoluteTimeGetCurrent()
         guard wantsAudio, now - lastRealAudio > 0.3 else { return }
         let rate = aac.inputRate > 0 ? aac.inputRate : 48_000
-        let channels = aac.channels > 0 ? aac.channels : 2
         let frames = Int(rate * 0.1)
-        feedAudio(AudioPCM.Chunk(samples: [Float](repeating: 0, count: frames * channels),
-                                 channels: channels, sampleRate: rate))
+        feedAudio(AudioPCM.Chunk(samples: [Float](repeating: 0, count: frames * 2),
+                                 channels: 2, sampleRate: rate))
     }
 
-    private func audioEncoded(_ frame: Data, firstSample: Int64, rate: Double) {
+    private func audioEncoded(_ frame: Data, firstSample: Int64) {
         guard let anchor = audioAnchor else { return }
-        let seconds = max(0, anchor + Double(firstSample) / rate - startTime)
+        let seconds = max(0, anchor + Double(firstSample) / AACEncoder.outputRate - startTime)
         let time90k = UInt64(seconds * 90_000)
         audioSink?(frame)
         server.queue.async { self.server.broadcast(.aac, data: frame, isKey: true) }
@@ -270,6 +268,14 @@ final class MirrorPipeline {
       else { s.style.display = 'none'; }
     }
     s.onclick = sound;
+    // A browser lets live sound fall behind; jump forward when it is more than a second late.
+    setInterval(function () {
+      if (a.buffered && a.buffered.length) {
+        var end = a.buffered.end(a.buffered.length - 1);
+        if (end - a.currentTime > 1.0) { try { a.currentTime = end - 0.25; } catch (e) {} }
+      }
+      if (a.paused && s.style.display === 'none') { s.style.display = 'block'; }
+    }, 1000);
     a.onerror = function () { s.style.display = 'block'; };
     sound();
     function snap() {

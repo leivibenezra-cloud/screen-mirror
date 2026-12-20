@@ -36,8 +36,8 @@ class SampleHandler: RPBroadcastSampleHandler {
         if let number = CMGetAttachment(sampleBuffer, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil) as? NSNumber,
            let orientation = CGImagePropertyOrientation(rawValue: number.uint32Value) {
             switch orientation {
-            case .right: rotation = .cw90
-            case .left: rotation = .ccw90
+            case .right: rotation = .ccw90
+            case .left: rotation = .cw90
             case .down: rotation = .r180
             default: rotation = .none
             }

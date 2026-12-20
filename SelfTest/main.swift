@@ -33,22 +33,20 @@ let aacFile: FileHandle = {
 }()
 pipeline.audioSink = { data in sinkQueue.async { aacFile.write(data) } }
 
-/// A 440 Hz tone as 16-bit big-endian stereo, the format ReplayKit often uses.
+/// A 440 Hz tone as 16-bit big-endian mono at 44.1 kHz, like ReplayKit app audio.
 func toneBuffer(startFrame: Int, frames: Int, rate: Double) -> CMSampleBuffer? {
     var asbd = AudioStreamBasicDescription(
         mSampleRate: rate, mFormatID: kAudioFormatLinearPCM,
         mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked | kAudioFormatFlagIsBigEndian,
-        mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 2,
+        mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2, mChannelsPerFrame: 1,
         mBitsPerChannel: 16, mReserved: 0)
     var format: CMAudioFormatDescription?
     guard CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil,
                                          magicCookieSize: 0, magicCookie: nil, extensions: nil,
                                          formatDescriptionOut: &format) == noErr, let format else { return nil }
-    var samples = [Int16](repeating: 0, count: frames * 2)
+    var samples = [Int16](repeating: 0, count: frames)
     for i in 0..<frames {
-        let v = Int16(sin(2 * Double.pi * 440 * Double(startFrame + i) / rate) * 12000)
-        samples[2 * i] = v.bigEndian
-        samples[2 * i + 1] = v.bigEndian
+        samples[i] = Int16(sin(2 * Double.pi * 440 * Double(startFrame + i) / rate) * 12000).bigEndian
     }
     let length = samples.count * 2
     var block: CMBlockBuffer?
@@ -99,12 +97,14 @@ func draw(_ pb: CVPixelBuffer, frame: Int) {
 
 let seconds = Int(CommandLine.arguments.dropFirst().first ?? "16") ?? 16
 
-// Sound for the first 10 seconds, then silence (the pipeline should fill it in).
+// Silence for 2 s (the pipeline fills it in at 48 kHz), then a 44.1 kHz tone until 10 s,
+// then silence again: the format change a real phone makes when a video starts.
 Thread.detachNewThread {
-    let rate = 48_000.0
+    usleep(2_000_000)
+    let rate = 44_100.0
     var frame = 0
     let start = Date()
-    while Date().timeIntervalSince(start) < 10 {
+    while Date().timeIntervalSince(start) < 8 {
         if let sb = toneBuffer(startFrame: frame, frames: 1024, rate: rate) { pipeline.submitAudio(sb) }
         frame += 1024
         let due = start.addingTimeInterval(Double(frame) / rate)

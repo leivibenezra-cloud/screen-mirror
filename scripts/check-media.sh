@@ -17,7 +17,7 @@ for f in direct.ts net.ts still.ts; do
 done
 
 # The tone must be audible in the TV stream (first 10 s have sound).
-vol=$(ffmpeg -v info -i direct.ts -map 0:a -t 8 -af volumedetect -f null - 2>&1 | grep -o "mean_volume: [-0-9.]*" | awk '{print $2}')
+vol=$(ffmpeg -v info -i direct.ts -map 0:a -ss 4 -t 5 -af volumedetect -f null - 2>&1 | grep -o "mean_volume: [-0-9.]*" | awk '{print $2}')
 awk -v v="$vol" 'BEGIN{ exit !(v > -30) }' && echo "ok   tone audible ($vol dB)" || { echo "FAIL tone too quiet ($vol dB)"; fail=1; }
 
 # Audio and video timelines must overlap (A/V sync roughly right).
@@ -26,7 +26,12 @@ as=$(ffprobe -v error -select_streams a -show_entries stream=start_time -of csv=
 echo "start video=$vs audio=$as"
 
 info=$(probe net.aac 2>&1); echo "== net.aac"; echo "$info"
-need net.aac "codec_name=aac" "$info"
+need net.aac "codec_name=aac.*sample_rate=48000" "$info"
+info=$(probe direct.aac 2>&1); need direct.aac "sample_rate=48000.channels=2" "$info"
+vol=$(ffmpeg -v info -i direct.aac -ss 4 -t 5 -af volumedetect -f null - 2>&1 | grep -o "mean_volume: [-0-9.]*" | awk '{print $2}')
+awk -v v="$vol" 'BEGIN{ exit !(v > -30) }' && echo "ok   browser sound audible ($vol dB)" || { echo "FAIL browser sound too quiet ($vol dB)"; fail=1; }
+errs=$(ffmpeg -v error -i direct.aac -f null - 2>&1 | grep -vc "^$" || true); echo "direct.aac decode errors: $errs"
+[ "$errs" = "0" ] || fail=1
 for f in snapshot.jpg frame10.jpg; do
   info=$(probe "$f" 2>&1); need "$f" "width=1280.height=720" "$info"
 done

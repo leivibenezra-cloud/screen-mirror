@@ -70,12 +70,13 @@ enum AudioPCM {
 }
 
 /// AAC-LC encoder producing ADTS frames (playable inside MPEG-TS and directly by browsers).
+/// The output is always 48 kHz stereo, whatever the phone sends, because players break
+/// when the format changes in the middle of a stream.
 final class AACEncoder {
     private var converter: AudioConverterRef?
-    private(set) var channels = 0
+    private let channels = 2
+    static let outputRate: Double = 48_000
     private(set) var inputRate: Double = 0
-    private(set) var outputRate: Double = 0
-    private var rateIndex = 3
 
     private var pending: [Float] = []
     private var readPos = 0
@@ -84,15 +85,13 @@ final class AACEncoder {
     private let outCapacity = 4096
     private let outBuffer: UnsafeMutablePointer<UInt8>
 
-    /// Total input frames given to the encoder since the last format change.
-    private(set) var framesIn: Int64 = 0
-    /// Frames already turned into AAC packets.
+    /// Seconds of sound given to the encoder so far.
+    private(set) var secondsIn: Double = 0
+    /// Output samples (48 kHz) already turned into AAC packets.
     private var framesOut: Int64 = 0
 
-    /// (ADTS frame, index of its first sample, output sample rate)
-    var onEncoded: ((Data, Int64, Double) -> Void)?
-
-    private static let rates: [Double] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000]
+    /// (ADTS frame, index of its first 48 kHz sample)
+    var onEncoded: ((Data, Int64) -> Void)?
 
     init() {
         scratch = .allocate(capacity: 4096 * 2)
@@ -106,11 +105,18 @@ final class AACEncoder {
     }
 
     func append(_ chunk: AudioPCM.Chunk) {
-        if converter == nil || chunk.channels != channels || chunk.sampleRate != inputRate {
-            guard setup(channels: chunk.channels, rate: chunk.sampleRate) else { return }
+        guard chunk.channels > 0, chunk.sampleRate > 0 else { return }
+        if converter == nil || chunk.sampleRate != inputRate {
+            guard setup(rate: chunk.sampleRate) else { return }
         }
-        pending.append(contentsOf: chunk.samples)
-        framesIn += Int64(chunk.samples.count / channels)
+        if chunk.channels == 1 {
+            var stereo = [Float](repeating: 0, count: chunk.samples.count * 2)
+            for (i, v) in chunk.samples.enumerated() { stereo[2 * i] = v; stereo[2 * i + 1] = v }
+            pending.append(contentsOf: stereo)
+        } else {
+            pending.append(contentsOf: chunk.samples)
+        }
+        secondsIn += Double(chunk.samples.count / chunk.channels) / chunk.sampleRate
         drain()
         if readPos > 96_000 {
             pending.removeFirst(readPos)
@@ -118,16 +124,14 @@ final class AACEncoder {
         }
     }
 
-    /// Resets the format so the next append starts a fresh stream.
-    private func setup(channels: Int, rate: Double) -> Bool {
+    /// A new converter for a new input rate. The output stream (and its sample count) continues.
+    private func setup(rate: Double) -> Bool {
         if let converter { AudioConverterDispose(converter) }
         converter = nil
         pending.removeAll()
         readPos = 0
-        framesIn = 0
-        framesOut = 0
 
-        let outRate = Self.rates.contains(rate) ? rate : 48000
+        let outRate = Self.outputRate
         var inFormat = AudioStreamBasicDescription(
             mSampleRate: rate, mFormatID: kAudioFormatLinearPCM,
             mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
@@ -141,14 +145,11 @@ final class AACEncoder {
             mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 0, mReserved: 0)
         var conv: AudioConverterRef?
         guard AudioConverterNew(&inFormat, &outFormat, &conv) == noErr, let conv else { return false }
-        var bitrate: UInt32 = channels == 2 ? 128_000 : 64_000
+        var bitrate: UInt32 = 128_000
         AudioConverterSetProperty(conv, kAudioConverterEncodeBitRate, UInt32(MemoryLayout<UInt32>.size), &bitrate)
 
         converter = conv
-        self.channels = channels
         inputRate = rate
-        outputRate = outRate
-        rateIndex = Self.rates.firstIndex(of: outRate) ?? 3
         return true
     }
 
@@ -193,9 +194,9 @@ final class AACEncoder {
                 &packets, &list, &description)
             guard packets > 0, status == noErr || status == Self.noMoreData else { break }
             let size = Int(list.mBuffers.mDataByteSize)
-            var frame = Data(Self.adtsHeader(payload: size, rateIndex: rateIndex, channels: channels))
+            var frame = Data(Self.adtsHeader(payload: size, rateIndex: 3, channels: channels)) // 3 = 48 kHz
             frame.append(outBuffer, count: size)
-            onEncoded?(frame, framesOut, outputRate)
+            onEncoded?(frame, framesOut)
             framesOut += 1024
         }
     }
