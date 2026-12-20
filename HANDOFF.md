@@ -8,6 +8,8 @@
 - CI artifacts cannot be downloaded from the Claude container (blob host blocked); to inspect outputs, temporarily base64 them into the log.
 - Not tested on a real iPhone/TV yet.
 
+- Owner tested on PC browser (2026-12-20, phone on hotspot 172.20.10.1): mirroring works. Landscape was upside down → swapped .left/.right (build-7). Browser sound failed while a video played → cause: format switch 48k silence → 44.1k app audio mid-stream; AAC output now fixed 48 kHz stereo (build-7), browser page skips ahead when sound lags >1 s.
+
 ## Open / next
-- Check rotation direction for landscape on a real phone (.left/.right mapping in SampleHandler).
+- Owner to confirm build-7: landscape upright, sound in browser.
 - Per-brand TV quirks once the owner reports results.
